@@ -1,0 +1,505 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>前室 予約システム</title>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect } = React;
+
+        const RoomReservationSystem = () => {
+            const [reservations, setReservations] = useState({});
+            const [userName, setUserName] = useState('');
+            const [selectedSlot, setSelectedSlot] = useState(null);
+            const [message, setMessage] = useState('');
+            const [isLoading, setIsLoading] = useState(true);
+            const [currentWeekStart, setCurrentWeekStart] = useState(null);
+
+            const dayNames = ['月曜', '火曜', '水曜', '木曜', '金曜'];
+            const times = ['16:00〜17:00', '17:00〜18:00'];
+
+            // 常に予約済みのスロット（曜日ベース）
+            const permanentReservationDays = {
+                '月曜_16:00〜17:00': '定期予約',
+                '火曜_16:00〜17:00': '定期予約',
+                '木曜_16:00〜17:00': '定期予約'
+            };
+
+            // 日付関連のユーティリティ関数
+            const getMonday = (date) => {
+                const d = new Date(date);
+                const day = d.getDay();
+                const diff = d.getDate() - day + (day === 0 ? -6 : 1);
+                return new Date(d.setDate(diff));
+            };
+
+            const formatDate = (date) => {
+                const year = date.getFullYear();
+                const month = String(date.getMonth() + 1).padStart(2, '0');
+                const day = String(date.getDate()).padStart(2, '0');
+                return `${year}-${month}-${day}`;
+            };
+
+            const formatDateDisplay = (date) => {
+                const month = date.getMonth() + 1;
+                const day = date.getDate();
+                return `${month}/${day}`;
+            };
+
+            const getDayOfWeek = (date) => {
+                const days = ['日曜', '月曜', '火曜', '水曜', '木曜', '金曜', '土曜'];
+                return days[date.getDay()];
+            };
+
+            // 予約可能かチェック（2ヶ月前の0時から予約可能、2ヶ月先まで）
+            const canReserve = (targetDate) => {
+                const now = new Date();
+                const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+                
+                // 2ヶ月前の日付を計算
+                const twoMonthsBefore = new Date(targetDate);
+                twoMonthsBefore.setMonth(twoMonthsBefore.getMonth() - 2);
+                twoMonthsBefore.setHours(0, 0, 0, 0);
+                
+                // 2ヶ月後の日付を計算
+                const twoMonthsLater = new Date(today);
+                twoMonthsLater.setMonth(twoMonthsLater.getMonth() + 2);
+                
+                // 今日が2ヶ月前の0時を過ぎているか、かつ2ヶ月先までか
+                return today >= twoMonthsBefore && targetDate <= twoMonthsLater;
+            };
+
+            // 初期表示は今日を含む週
+            useEffect(() => {
+                const today = new Date();
+                setCurrentWeekStart(getMonday(today));
+            }, []);
+
+            // 週の日付リストを生成（月〜金）
+            const getWeekDates = () => {
+                if (!currentWeekStart) return [];
+                const dates = [];
+                for (let i = 0; i < 5; i++) {
+                    const date = new Date(currentWeekStart);
+                    date.setDate(date.getDate() + i);
+                    dates.push(date);
+                }
+                return dates;
+            };
+
+            const weekDates = getWeekDates();
+
+            // 前の週へ移動
+            const goToPreviousWeek = () => {
+                const newWeekStart = new Date(currentWeekStart);
+                newWeekStart.setDate(newWeekStart.getDate() - 7);
+                setCurrentWeekStart(newWeekStart);
+                setSelectedSlot(null);
+                setMessage('');
+            };
+
+            // 次の週へ移動
+            const goToNextWeek = () => {
+                const newWeekStart = new Date(currentWeekStart);
+                newWeekStart.setDate(newWeekStart.getDate() + 7);
+                setCurrentWeekStart(newWeekStart);
+                setSelectedSlot(null);
+                setMessage('');
+            };
+
+            // 今週へ戻る
+            const goToThisWeek = () => {
+                const today = new Date();
+                setCurrentWeekStart(getMonday(today));
+                setSelectedSlot(null);
+                setMessage('');
+            };
+
+            // 週の表示範囲を取得
+            const getWeekRange = () => {
+                if (weekDates.length === 0) return '';
+                const firstDate = weekDates[0];
+                const lastDate = weekDates[4];
+                return `${firstDate.getMonth() + 1}月${firstDate.getDate()}日 〜 ${lastDate.getMonth() + 1}月${lastDate.getDate()}日`;
+            };
+
+            // ストレージからデータを読み込み
+            useEffect(() => {
+                const loadReservations = async () => {
+                    try {
+                        const result = await window.storage.get('room-reservations');
+                        if (result && result.value) {
+                            setReservations(JSON.parse(result.value));
+                        }
+                    } catch (error) {
+                        console.log('初回読み込み:', error);
+                    } finally {
+                        setIsLoading(false);
+                    }
+                };
+                loadReservations();
+            }, []);
+
+            // 予約データを保存
+            const saveReservations = async (newReservations) => {
+                try {
+                    await window.storage.set('room-reservations', JSON.stringify(newReservations));
+                } catch (error) {
+                    console.error('保存エラー:', error);
+                    setMessage('保存に失敗しました。もう一度お試しください。');
+                }
+            };
+
+            // 予約を追加
+            const handleReservation = async () => {
+                if (!userName.trim()) {
+                    setMessage('お名前を入力してください');
+                    return;
+                }
+                if (!selectedSlot) {
+                    setMessage('予約する時間帯を選択してください');
+                    return;
+                }
+
+                const newReservations = { ...reservations, [selectedSlot]: userName.trim() };
+                setReservations(newReservations);
+                await saveReservations(newReservations);
+                
+                setMessage(`予約しました！`);
+                setUserName('');
+                setSelectedSlot(null);
+            };
+
+            // 予約をキャンセル
+            const handleCancel = async (slotKey) => {
+                const newReservations = { ...reservations };
+                delete newReservations[slotKey];
+                setReservations(newReservations);
+                await saveReservations(newReservations);
+                
+                setMessage(`予約をキャンセルしました`);
+            };
+
+            // スロットの状態を取得
+            const getSlotStatus = (date, time) => {
+                const dateStr = formatDate(date);
+                const dayName = getDayOfWeek(date);
+                const key = `${dateStr}_${time}`;
+                const dayKey = `${dayName}_${time}`;
+                
+                // 定期予約チェック
+                if (permanentReservationDays[dayKey]) {
+                    return { type: 'permanent', name: permanentReservationDays[dayKey] };
+                }
+                
+                // 予約可能期間外チェック
+                if (!canReserve(date)) {
+                    return { type: 'unavailable', name: '予約不可' };
+                }
+                
+                // ユーザー予約チェック
+                if (reservations[key]) {
+                    return { type: 'reserved', name: reservations[key] };
+                }
+                
+                return { type: 'available', name: null };
+            };
+
+            // スロットをクリック
+            const handleSlotClick = (date, time) => {
+                const dateStr = formatDate(date);
+                const key = `${dateStr}_${time}`;
+                const status = getSlotStatus(date, time);
+                
+                if (status.type === 'permanent') {
+                    setMessage('この時間帯は定期予約のため利用できません');
+                    return;
+                }
+                
+                if (status.type === 'unavailable') {
+                    const twoMonthsBefore = new Date(date);
+                    twoMonthsBefore.setMonth(twoMonthsBefore.getMonth() - 2);
+                    const month = twoMonthsBefore.getMonth() + 1;
+                    const day = twoMonthsBefore.getDate();
+                    setMessage(`この日付は${month}月${day}日 0:00以降に予約可能になります`);
+                    return;
+                }
+                
+                if (status.type === 'available') {
+                    setSelectedSlot(key);
+                    setMessage('');
+                }
+            };
+
+            if (isLoading) {
+                return (
+                    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 flex items-center justify-center">
+                        <div className="text-lg text-gray-600">読み込み中...</div>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 p-4 md:p-8">
+                    <div className="max-w-6xl mx-auto">
+                        {/* ヘッダー */}
+                        <div className="bg-white rounded-lg shadow-lg p-6 mb-6">
+                            <div className="flex items-center gap-3 mb-2">
+                                <svg className="w-8 h-8 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+                                    <line x1="16" y1="2" x2="16" y2="6"></line>
+                                    <line x1="8" y1="2" x2="8" y2="6"></line>
+                                    <line x1="3" y1="10" x2="21" y2="10"></line>
+                                </svg>
+                                <h1 className="text-3xl font-bold text-gray-800">前室 予約システム</h1>
+                            </div>
+                            <p className="text-gray-600">月曜〜金曜 16:00-18:00</p>
+                        </div>
+
+                        {/* 予約フォーム */}
+                        <div className="bg-white rounded-lg shadow-lg p-6 mb-6">
+                            <h2 className="text-xl font-semibold text-gray-800 mb-4 flex items-center gap-2">
+                                <svg className="w-5 h-5 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path>
+                                </svg>
+                                新規予約
+                            </h2>
+                            
+                            <div className="space-y-4">
+                                <div>
+                                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                                        お名前
+                                    </label>
+                                    <input
+                                        type="text"
+                                        value={userName}
+                                        onChange={(e) => setUserName(e.target.value)}
+                                        placeholder="山田太郎"
+                                        className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+                                    />
+                                </div>
+
+                                {selectedSlot && (
+                                    <div className="bg-indigo-50 border border-indigo-200 rounded-lg p-4">
+                                        <p className="text-sm text-indigo-800">
+                                            選択中: <span className="font-semibold">{selectedSlot.replace('_', ' ')}</span>
+                                        </p>
+                                    </div>
+                                )}
+
+                                <button
+                                    onClick={handleReservation}
+                                    disabled={!userName.trim() || !selectedSlot}
+                                    className="w-full bg-indigo-600 text-white py-3 rounded-lg font-semibold hover:bg-indigo-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors"
+                                >
+                                    予約する
+                                </button>
+
+                                {message && (
+                                    <div className={`flex items-start gap-2 p-4 rounded-lg ${
+                                        message.includes('失敗') || message.includes('できません') || message.includes('入力') || message.includes('選択')
+                                            ? 'bg-red-50 text-red-800 border border-red-200'
+                                            : 'bg-green-50 text-green-800 border border-green-200'
+                                    }`}>
+                                        <svg className="w-5 h-5 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <circle cx="12" cy="12" r="10"></circle>
+                                            <line x1="12" y1="8" x2="12" y2="12"></line>
+                                            <line x1="12" y1="16" x2="12.01" y2="16"></line>
+                                        </svg>
+                                        <p className="text-sm">{message}</p>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+
+                        {/* 予約カレンダー */}
+                        <div className="bg-white rounded-lg shadow-lg p-6">
+                            <div className="flex items-center justify-between mb-4">
+                                <h2 className="text-xl font-semibold text-gray-800 flex items-center gap-2">
+                                    <svg className="w-5 h-5 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <circle cx="12" cy="12" r="10"></circle>
+                                        <polyline points="12 6 12 12 16 14"></polyline>
+                                    </svg>
+                                    予約状況
+                                </h2>
+                                <button
+                                    onClick={goToThisWeek}
+                                    className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 transition-colors text-sm font-medium"
+                                >
+                                    今週
+                                </button>
+                            </div>
+
+                            {/* 週移動コントロール */}
+                            <div className="flex items-center justify-center gap-4 mb-6">
+                                <button
+                                    onClick={goToPreviousWeek}
+                                    className="p-2 rounded-lg hover:bg-gray-100 transition-colors"
+                                    aria-label="前の週"
+                                >
+                                    <svg className="w-6 h-6 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <polyline points="15 18 9 12 15 6"></polyline>
+                                    </svg>
+                                </button>
+                                <div className="text-lg font-semibold text-gray-800 min-w-[200px] text-center">
+                                    {getWeekRange()}
+                                </div>
+                                <button
+                                    onClick={goToNextWeek}
+                                    className="p-2 rounded-lg hover:bg-gray-100 transition-colors"
+                                    aria-label="次の週"
+                                >
+                                    <svg className="w-6 h-6 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <polyline points="9 18 15 12 9 6"></polyline>
+                                    </svg>
+                                </button>
+                            </div>
+
+                            <div className="overflow-x-auto">
+                                <table className="w-full border-collapse">
+                                    <thead>
+                                        <tr>
+                                            <th className="border border-gray-300 bg-gray-50 p-3 text-left font-semibold text-gray-700">
+                                                時間帯
+                                            </th>
+                                            {weekDates.map((date, index) => {
+                                                const isToday = formatDate(date) === formatDate(new Date());
+                                                return (
+                                                    <th
+                                                        key={index}
+                                                        className={`border border-gray-300 p-3 text-center font-semibold ${
+                                                            isToday ? 'bg-indigo-100 text-indigo-900' : 'bg-gray-50 text-gray-700'
+                                                        }`}
+                                                    >
+                                                        <div>{dayNames[index]}</div>
+                                                        <div className="text-sm font-normal mt-1">
+                                                            {formatDateDisplay(date)}
+                                                        </div>
+                                                    </th>
+                                                );
+                                            })}
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {times.map((time) => (
+                                            <tr key={time}>
+                                                <td className="border border-gray-300 bg-gray-50 p-3 font-medium text-gray-700 whitespace-nowrap">
+                                                    {time}
+                                                </td>
+                                                {weekDates.map((date, index) => {
+                                                    const status = getSlotStatus(date, time);
+                                                    const dateStr = formatDate(date);
+                                                    const key = `${dateStr}_${time}`;
+                                                    const isSelected = selectedSlot === key;
+
+                                                    return (
+                                                        <td
+                                                            key={key}
+                                                            onClick={() => handleSlotClick(date, time)}
+                                                            className={`border border-gray-300 p-3 text-center transition-all ${
+                                                                status.type === 'permanent'
+                                                                    ? 'bg-gray-200 cursor-not-allowed'
+                                                                    : status.type === 'unavailable'
+                                                                    ? 'bg-gray-100 cursor-not-allowed'
+                                                                    : status.type === 'reserved'
+                                                                    ? 'bg-red-50 cursor-default'
+                                                                    : isSelected
+                                                                    ? 'bg-indigo-100 cursor-pointer border-indigo-400 border-2'
+                                                                    : 'bg-green-50 hover:bg-green-100 cursor-pointer'
+                                                            }`}
+                                                        >
+                                                            {status.type === 'permanent' ? (
+                                                                <div className="text-sm text-gray-600 font-medium">
+                                                                    {status.name}
+                                                                </div>
+                                                            ) : status.type === 'unavailable' ? (
+                                                                <div className="text-xs text-gray-500">
+                                                                    {status.name}
+                                                                </div>
+                                                            ) : status.type === 'reserved' ? (
+                                                                <div className="space-y-2">
+                                                                    <div className="text-sm font-medium text-gray-800">
+                                                                        {status.name}
+                                                                    </div>
+                                                                    <button
+                                                                        onClick={(e) => {
+                                                                            e.stopPropagation();
+                                                                            handleCancel(key);
+                                                                        }}
+                                                                        className="inline-flex items-center gap-1 px-3 py-1 bg-red-500 text-white text-xs rounded hover:bg-red-600 transition-colors"
+                                                                    >
+                                                                        <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                                            <line x1="18" y1="6" x2="6" y2="18"></line>
+                                                                            <line x1="6" y1="6" x2="18" y2="18"></line>
+                                                                        </svg>
+                                                                        キャンセル
+                                                                    </button>
+                                                                </div>
+                                                            ) : (
+                                                                <div className="text-sm text-green-700 font-medium">
+                                                                    {isSelected ? '選択中' : '空き'}
+                                                                </div>
+                                                            )}
+                                                        </td>
+                                                    );
+                                                })}
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+
+                            {/* 凡例 */}
+                            <div className="mt-6 flex flex-wrap gap-4 text-sm">
+                                <div className="flex items-center gap-2">
+                                    <div className="w-4 h-4 bg-green-50 border border-gray-300"></div>
+                                    <span className="text-gray-600">予約可能</span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <div className="w-4 h-4 bg-red-50 border border-gray-300"></div>
+                                    <span className="text-gray-600">予約済み</span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <div className="w-4 h-4 bg-gray-200 border border-gray-300"></div>
+                                    <span className="text-gray-600">定期予約</span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <div className="w-4 h-4 bg-gray-100 border border-gray-300"></div>
+                                    <span className="text-gray-600">予約不可</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* 使い方 */}
+                        <div className="mt-6 bg-blue-50 border border-blue-200 rounded-lg p-4">
+                            <h3 className="font-semibold text-blue-900 mb-2">使い方</h3>
+                            <ol className="text-sm text-blue-800 space-y-1 list-decimal list-inside">
+                                <li>矢印ボタンで週を移動できます（2ヶ月先まで予約可能）</li>
+                                <li>お名前を入力してください</li>
+                                <li>カレンダーから予約したい時間帯(緑色)をクリックしてください</li>
+                                <li>「予約する」ボタンを押して予約完了です</li>
+                                <li>キャンセルする場合は、該当の予約の「キャンセル」ボタンを押してください</li>
+                            </ol>
+                            <p className="text-xs text-blue-700 mt-3">
+                                ※ 各日付は2ヶ月前の0時から予約可能になります
+                            </p>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // アプリをレンダリング
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<RoomReservationSystem />);
+    </script>
+</body>
+</html>
